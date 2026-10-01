@@ -71,9 +71,13 @@ export default function ReportEditor() {
       if (!doc) doc = iframe.contentWindow?.document || null;
       if (!doc || !doc.body) return htmlRef.current;
 
-      // Use XMLSerializer for more reliable serialization
+      // Serialize a CLONE with the floating section controls removed. Serializing the live document saved,
+      // sent and rendered the edit-mode buttons (opacity:0 buttons) into reports whenever Save, Send, PDF
+      // or Analyze ran in Edit mode.
+      const clone = doc.documentElement.cloneNode(true) as HTMLElement;
+      clone.querySelectorAll(".section-controls").forEach((el) => el.remove());
       const serializer = new XMLSerializer();
-      let raw = serializer.serializeToString(doc);
+      let raw = serializer.serializeToString(clone);
 
       // Strip editor artifacts from the serialized string
       raw = raw.replace(/\s*contenteditable="true"/gi, "");
@@ -121,6 +125,20 @@ export default function ReportEditor() {
   }, []);
 
   // Helper: strip controls from DOM, extract clean HTML, then re-add controls
+  // History holds full document STATES and historyIndex points at the state on screen. Every change records
+  // the state before it (so typed text is kept) AND the state after it; recording only "before" made Undo
+  // jump back two steps and made the latest change impossible to Redo. Duplicate states are not recorded.
+  const recordState = useCallback((html: string) => {
+    setHistory((prev) => {
+      if (prev[historyIndexRef.current] === html) return prev;
+      const truncated = prev.slice(0, historyIndexRef.current + 1);
+      const next = [...truncated, html];
+      historyIndexRef.current = next.length - 1;
+      setHistoryIndex(next.length - 1);
+      return next;
+    });
+  }, []);
+
   const getCleanHtml = useCallback(() => {
     const doc = iframeRef.current?.contentDocument;
     if (doc) doc.querySelectorAll(".section-controls").forEach((el) => el.remove());
@@ -135,23 +153,17 @@ export default function ReportEditor() {
   const sectionOp = useCallback((operation: () => void) => {
     const doc = iframeRef.current?.contentDocument;
     if (doc) doc.querySelectorAll(".section-controls").forEach((el) => el.remove());
-    const before = extractHtmlFromIframe();
-    setHistory((prev) => {
-      const truncated = prev.slice(0, historyIndexRef.current + 1);
-      const next = [...truncated, before];
-      historyIndexRef.current = next.length - 1;
-      setHistoryIndex(next.length - 1);
-      return next;
-    });
+    recordState(extractHtmlFromIframe());
     operation();
     const doc2 = iframeRef.current?.contentDocument;
     if (doc2) doc2.querySelectorAll(".section-controls").forEach((el) => el.remove());
     const clean = extractHtmlFromIframe();
+    recordState(clean);
     htmlRef.current = clean;
     // Use ref to avoid circular dependency
     injectHtmlRef.current(clean, true);
     setDirtyFlag((n) => n + 1);
-  }, [extractHtmlFromIframe]);
+  }, [extractHtmlFromIframe, recordState]);
 
   // Add floating control buttons to each section in the iframe
   const addSectionControls = useCallback(() => {
@@ -177,7 +189,9 @@ export default function ReportEditor() {
 
     editableIndices.forEach((idx, pos) => {
       const section = allKids[idx];
-      section.style.position = "relative";
+      // No inline position here: the edit-mode stylesheet already sets [data-section-id] { position: relative; }.
+      // Writing it inline changed the serialized HTML after every re-inject, so the first Undo after an
+      // insert only reverted that style and appeared to do nothing.
 
       const controls = doc.createElement("div");
       controls.className = "section-controls";
@@ -306,31 +320,36 @@ export default function ReportEditor() {
   }, [loading, mode]);
 
   const pushHistory = useCallback(() => {
-    const current = extractHtmlFromIframe();
-    setHistory((prev) => {
-      const truncated = prev.slice(0, historyIndexRef.current + 1);
-      const next = [...truncated, current];
-      historyIndexRef.current = next.length - 1;
-      setHistoryIndex(next.length - 1);
-      return next;
-    });
-  }, [extractHtmlFromIframe]);
+    recordState(extractHtmlFromIframe());
+  }, [extractHtmlFromIframe, recordState]);
 
   const undo = useCallback(() => {
-    if (historyIndexRef.current > 0) {
-      setHistory((prev) => {
-        const newIndex = historyIndexRef.current - 1;
-        const restored = prev[newIndex];
+    const current = extractHtmlFromIframe();
+    setHistory((prev) => {
+      let arr = prev;
+      let idx = historyIndexRef.current;
+      // Text typed since the last recorded change is recorded first, so Redo can bring it back.
+      if (arr[idx] !== current) {
+        arr = [...arr.slice(0, idx + 1), current];
+        idx = arr.length - 1;
+      }
+      if (idx > 0) {
+        const newIndex = idx - 1;
+        const restored = arr[newIndex];
         if (restored) {
           historyIndexRef.current = newIndex;
           setHistoryIndex(newIndex);
           htmlRef.current = restored;
           injectHtml(restored, mode === "edit");
+          setDirtyFlag((n) => n + 1);
         }
-        return prev;
-      });
-    }
-  }, [mode, injectHtml]);
+      } else {
+        historyIndexRef.current = idx;
+        setHistoryIndex(idx);
+      }
+      return arr;
+    });
+  }, [mode, injectHtml, extractHtmlFromIframe]);
 
   const redo = useCallback(() => {
     setHistory((prev) => {
@@ -342,6 +361,7 @@ export default function ReportEditor() {
           setHistoryIndex(newIndex);
           htmlRef.current = restored;
           injectHtml(restored, mode === "edit");
+          setDirtyFlag((n) => n + 1);
         }
       }
       return prev;
@@ -431,8 +451,9 @@ export default function ReportEditor() {
     const insertBefore = kids[footerStart] || null;
     if (insertBefore) container.insertBefore(el, insertBefore);
     else container.appendChild(el);
-    // Re-inject for clean state
+    // Re-inject for clean state, and record the new state so Undo/Redo can step over this insert
     const clean = getCleanHtml();
+    recordState(clean);
     htmlRef.current = clean;
     injectHtml(clean, mode === "edit");
     setDirtyFlag((n) => n + 1);
@@ -598,8 +619,9 @@ export default function ReportEditor() {
             else container.appendChild(el);
           });
         }
-        // Re-extract and re-inject for clean editability + controls
+        // Re-extract and re-inject for clean editability + controls; record it for Undo/Redo
         const clean = getCleanHtml();
+        recordState(clean);
         htmlRef.current = clean;
         injectHtml(clean, mode === "edit");
         setDirtyFlag((n) => n + 1);
@@ -713,8 +735,44 @@ export default function ReportEditor() {
               printDoc.open();
               printDoc.write(html);
               printDoc.close();
-              // Wait for images to load
-              await new Promise((r) => setTimeout(r, 1000));
+              // Wait for web fonts and images: html2canvas measures text once, so a font that arrives late
+              // renders headings with collapsed spaces. Capped so a stalled asset cannot hang the export.
+              const settle = async () => {
+                await new Promise((r) => setTimeout(r, 300));
+                try { await printDoc.fonts.ready; } catch {}
+                await Promise.all(
+                  Array.from(printDoc.images).map((img) =>
+                    img.complete ? null : new Promise((res) => { img.onload = res; img.onerror = res; })
+                  )
+                );
+                try { await printDoc.fonts.ready; } catch {}
+              };
+              await Promise.race([settle(), new Promise((r) => setTimeout(r, 8000))]);
+              // html2canvas paints text on a canvas owned by THIS document, so a web font the report loads
+              // only inside its own frame is painted with a fallback face at positions laid out for the real
+              // one (words overlap). Load the report's Google Fonts here too, in every weight it uses.
+              const loadFontsHere = async () => {
+                const links = Array.from(printDoc.querySelectorAll('link[rel="stylesheet"]'))
+                  .map((l) => (l as HTMLLinkElement).href)
+                  .filter((h) => h.startsWith("https://fonts.googleapis.com/"));
+                await Promise.all(links.map((href) => {
+                  if (document.querySelector(`link[data-pdf-font="${CSS.escape(href)}"]`)) return null;
+                  const nl = document.createElement("link");
+                  nl.rel = "stylesheet";
+                  nl.href = href;
+                  nl.setAttribute("data-pdf-font", href);
+                  document.head.appendChild(nl);
+                  return new Promise((res) => { nl.onload = res; nl.onerror = res; });
+                }));
+                const wanted = new Set<string>();
+                printDoc.querySelectorAll("body *").forEach((el) => {
+                  const cs = printDoc.defaultView?.getComputedStyle(el);
+                  if (cs) wanted.add(`${cs.fontStyle} ${cs.fontWeight} 16px ${cs.fontFamily}`);
+                });
+                await Promise.all(Array.from(wanted).map((f) => document.fonts.load(f).catch(() => null)));
+                try { await document.fonts.ready; } catch {}
+              };
+              if (printDoc.querySelector('link[href^="https://fonts.googleapis.com/"]')) await Promise.race([loadFontsHere(), new Promise((r) => setTimeout(r, 8000))]);
               const { default: html2canvas } = await import("html2canvas");
               const { jsPDF } = await import("jspdf");
               const target = printDoc.querySelector("body > div") as HTMLElement || printDoc.body;
