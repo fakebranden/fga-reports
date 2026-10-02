@@ -35,6 +35,9 @@ export default function Home() {
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src="https://flyinggoatagency.com/wp-content/uploads/2025/11/image.webp" alt="FGA" className="h-8" />
         <h1 className="text-lg font-bold">Report Manager</h1>
+        <form action="/api/auth/logout" method="post" className="ml-auto">
+          <button type="submit" className="text-sm text-[#EEEEEE]/60 hover:text-[#EEEEEE]">Sign out</button>
+        </form>
       </header>
 
       <main className="max-w-4xl mx-auto px-6 py-8">
