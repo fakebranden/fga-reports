@@ -62,6 +62,7 @@ ${reportHtml}
 
 IMPORTANT RULES:
 - Write in plain English, layman's terms — no jargon or acronyms
+- Never use em dashes (—) or en dashes (–) anywhere in the text; use commas, periods, colons or parentheses instead, and write number ranges with "to" (e.g. "Sep 14 to 20")
 - Use relational metrics (comparisons like "up 23% from last month", "nearly double the industry average")
 - Match the exact inline style patterns from the report (no CSS classes, all inline styles)
 - Use the brand color ${brandColor} for any section headers
